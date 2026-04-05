@@ -646,6 +646,167 @@ def _should_use_rlm(body: dict[str, Any]) -> bool:
         if isinstance(content, str) and len(content) > LARGE_CONTEXT_THRESHOLD:
             return True
 
+    # Auto-detect complex tasks that need RLM
+    last_user_msg = ""
+    for msg in reversed(body.get("messages", [])):
+        if msg.get("role") == "user":
+            last_user_msg = msg.get("content", "").lower()
+            break
+
+    # Keywords that ALWAYS trigger RLM
+    complex_keywords = [
+        # Math/Calculations
+        "calcola",
+        "somma",
+        "media",
+        "percentuale",
+        "totale",
+        "analizza",
+        "conta",
+        "conteggio",
+        "trova",
+        "elenco",
+        "lista",
+        "numeri",
+        "dati",
+        "file",
+        "csv",
+        "leggi",
+        "matematica",
+        "equazione",
+        "problema",
+        "soluzione",
+        "primo",
+        "fibonacci",
+        "fattoriale",
+        "sequenza",
+        "codice",
+        "script",
+        "programma",
+        "funzione",
+        # English math/calc
+        "calculate",
+        "sum",
+        "average",
+        "mean",
+        "percentage",
+        "total",
+        "analyze",
+        "count",
+        "find",
+        "list",
+        "numbers",
+        "data",
+        "file",
+        "csv",
+        "read",
+        "math",
+        "equation",
+        "prime",
+        "fibonacci",
+        "factorial",
+        "sequence",
+        "code",
+        "script",
+        "program",
+        "function",
+        # Scientific - Italian
+        "chimica",
+        "fisica",
+        "biologia",
+        "formula",
+        "reazione",
+        "atomo",
+        "molecola",
+        "equilibra",
+        "costante",
+        "ph",
+        "velocità",
+        "accelerazione",
+        "forza",
+        "energia",
+        "lavoro",
+        "dna",
+        "proteina",
+        "cellula",
+        "genetica",
+        "mitosi",
+        # Scientific - English
+        "chemistry",
+        "physics",
+        "biology",
+        "formula",
+        "reaction",
+        "atom",
+        "molecule",
+        "balance",
+        "constant",
+        "ph",
+        "velocity",
+        "acceleration",
+        "force",
+        "energy",
+        "work",
+        "dna",
+        "protein",
+        "cell",
+        "genetics",
+        "mitosis",
+    ]
+
+    # Keywords that trigger RLM ONLY with specific context
+    code_triggers = [
+        # Italian
+        "scrivi codice",
+        "genera codice",
+        "crea codice",
+        "programma in",
+        "calcola",
+        "esegui",
+        "run ",
+        # English
+        "write code",
+        "generate code",
+        "create code",
+        "program in",
+        "calculate",
+        "execute",
+        "run ",
+    ]
+
+    # Keywords that trigger RLM ONLY with specific context
+    code_triggers = [
+        # Italian
+        "scrivi codice",
+        "genera codice",
+        "crea codice",
+        "programma in",
+        "calcola",
+        "esegui",
+        "run ",
+        # English
+        "write code",
+        "generate code",
+        "create code",
+        "program in",
+        "calculate",
+        "execute",
+        "run ",
+    ]
+
+    if last_user_msg:
+        # Always trigger for these keywords
+        for keyword in complex_keywords:
+            if keyword in last_user_msg:
+                log(f"DEBUG: auto-detected complex task (keyword: {keyword}) -> True")
+                return True
+
+        # Only trigger for these with specific context (es. "write code" not "write poem")
+        for trigger in code_triggers:
+            if trigger in last_user_msg:
+                log(f"DEBUG: context-based trigger (trigger: {trigger}) -> True")
+                return True
+
     return False
 
 
