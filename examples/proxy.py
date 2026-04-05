@@ -47,9 +47,11 @@ import sys
 import time
 import uuid
 from typing import Any
+from datetime import datetime
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from openai import OpenAI
 
 from minrlm import RLM
@@ -72,6 +74,23 @@ openai_client: OpenAI | None = None
 rlm_instance: RLM | None = None
 default_model: str = "gpt-5-mini"
 
+# Stats tracking
+stats = {
+    "total_requests": 0,
+    "rlm_requests": 0,
+    "passthrough_requests": 0,
+    "total_input_tokens": 0,
+    "total_output_tokens": 0,
+    "total_tokens": 0,
+    "start_time": None,
+    "last_request": None,
+    "last_rlm_task": "",
+    "last_rlm_code": "",
+    "last_rlm_output": "",
+    "last_passthrough_task": "",
+    "last_passthrough_output": "",
+}
+
 
 def log(msg: str) -> None:
     if VERBOSE:
@@ -89,6 +108,8 @@ async def startup_event():
     use_docker = os.getenv("RLM_USE_DOCKER", "false").lower() == "true"
     default_model = model
 
+    stats["start_time"] = datetime.now().isoformat()
+
     # Direct OpenAI client for pass-through mode
     openai_client = OpenAI(api_key=api_key, base_url=base_url)
 
@@ -105,30 +126,119 @@ async def startup_event():
 
 @app.get("/")
 async def root():
-    return {"status": "ok", "service": "RLM Proxy", "version": "0.2.0"}
+    uptime = "N/A"
+    if stats["start_time"]:
+        start = datetime.fromisoformat(stats["start_time"])
+        uptime = str(datetime.now() - start).split(".")[0]
+
+    html = f"""<!DOCTYPE html>
+<html>
+<head>
+    <title>minRLM Proxy</title>
+    <style>
+        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 40px; background: #0d1117; color: #c9d1d9; }}
+        h1 {{ color: #58a6ff; }}
+        .status {{ padding: 20px; background: #161b22; border-radius: 8px; margin: 20px 0; }}
+        .stat {{ display: inline-block; margin: 10px 20px 10px 0; }}
+        .stat-label {{ color: #8b949e; font-size: 14px; }}
+        .stat-value {{ font-size: 24px; font-weight: bold; color: #58a6ff; }}
+        .badge {{ display: inline-block; padding: 4px 12px; border-radius: 16px; font-size: 12px; }}
+        .badge-active {{ background: #238636; color: white; }}
+        .info {{ color: #8b949e; font-size: 14px; margin-top: 20px; }}
+    </style>
+</head>
+<body>
+    <h1>🚀 minRLM Proxy</h1>
+    <div class="status">
+        <span class="badge badge-active">ACTIVE</span>
+        <p class="info">Server started: {stats["start_time"] or "N/A"} | Uptime: {uptime}</p>
+    </div>
+    <h2>📊 Statistics</h2>
+    <div class="status">
+        <div class="stat">
+            <div class="stat-label">Total Requests</div>
+            <div class="stat-value">{stats["total_requests"]}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">RLM Mode</div>
+            <div class="stat-value">{stats["rlm_requests"]}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Pass-through</div>
+            <div class="stat-value">{stats["passthrough_requests"]}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Input Tokens</div>
+            <div class="stat-value">{stats["total_input_tokens"]:,}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Output Tokens</div>
+            <div class="stat-value">{stats["total_output_tokens"]:,}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-label">Total Tokens</div>
+            <div class="stat-value">{stats["total_tokens"]:,}</div>
+        </div>
+    </div>
+    <h2>📝 Last Request</h2>
+    <div class="status">
+        <p class="info"><strong>Task:</strong> {stats["last_passthrough_task"] or stats["last_rlm_task"] or "N/A"}</p>
+        <p class="info" style="margin-top:10px;"><strong>Mode:</strong> {"RLM" if stats["last_rlm_task"] else "Pass-through"}</p>
+        <p class="info" style="margin-top:10px;"><strong>Code generated:</strong></p>
+        <pre style="background:#161b22;padding:10px;border-radius:4px;overflow-x:auto;font-size:12px;">{stats["last_rlm_code"] or "N/A"}</pre>
+        <p class="info" style="margin-top:10px;"><strong>Output:</strong> {stats["last_rlm_output"] or stats["last_passthrough_output"] or "N/A"}</p>
+    </div>
+    <div class="info">
+        <p>Model: <strong>{default_model}</strong></p>
+        <p>API: <a href="/v1/models" style="color: #58a6ff;">/v1/models</a> | 
+           Chat: <a href="/v1/chat/completions" style="color: #58a6ff;">/v1/chat/completions</a></p>
+        <button onclick="fetch('/restart', {{method: 'POST'}}).then(() => location.reload())" 
+                style="margin-top: 20px; padding: 10px 20px; background: #da3633; color: white; border: none; border-radius: 6px; cursor: pointer;">
+            🔄 Riavvia Proxy
+        </button>
+    </div>
+    <script>
+        setTimeout(() => location.reload(), 5000);
+    </script>
+</body>
+</html>"""
+    return HTMLResponse(content=html)
+
+
+@app.get("/stats")
+async def get_stats():
+    return JSONResponse(content=stats)
+
+
+@app.post("/restart")
+async def restart_proxy():
+    import subprocess
+    import sys
+
+    result = {"status": "restarting", "message": "Proxy will restart in 2 seconds..."}
+
+    subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import subprocess, time, os; time.sleep(2); os.execlp('sh', 'sh', '-c', 'export OPENAI_API_KEY=\\\"unused\\\" && export OPENAI_BASE_URL=\\\"http://localhost:8083/v1\\\" && export RLM_MODEL=\\\"agentscope-ai_CoPaw-Flash-9B-Q6_K\\\" && uv run uvicorn examples.proxy:app --host 0.0.0.0 --port 8769')",
+        ]
+    )
+
+    return JSONResponse(content=result)
 
 
 @app.get("/v1/models")
 async def list_models():
     """List available models (OpenAI-compatible)."""
     model_name = default_model
-    return {
-        "object": "list",
-        "data": [
-            {
-                "id": model_name,
-                "object": "model",
-                "created": 1677610602,
-                "owned_by": "rlm-proxy",
-            },
-            {
-                "id": f"{model_name}-rlm",
-                "object": "model",
-                "created": 1677610602,
-                "owned_by": "rlm-proxy",
-            },
-        ],
-    }
+    models = [
+        {"id": model_name, "object": "model", "created": 1677610602, "owned_by": "rlm-proxy"},
+        {"id": f"{model_name}-rlm", "object": "model", "created": 1677610602, "owned_by": "rlm-proxy"},
+        {"id": f"minrlm.{model_name}", "object": "model", "created": 1677610602, "owned_by": "rlm-proxy"},
+        {"id": f"minrlm.{model_name}-rlm", "object": "model", "created": 1677610602, "owned_by": "rlm-proxy"},
+    ]
+    return {"object": "list", "data": models}
 
 
 # --- Pass-through streaming mode ---
@@ -139,10 +249,16 @@ def _stream_passthrough(body: dict[str, Any]):
     Stream from the underlying LLM and yield SSE chunks.
     Passes through tool calls, content, and usage as-is.
     """
-    model = body.get("model", default_model)
-    # Strip -rlm suffix if present (RLM mode is handled separately)
-    if model.endswith("-rlm"):
-        model = model[:-4]
+    stats["total_requests"] += 1
+    stats["passthrough_requests"] += 1
+    stats["last_request"] = datetime.now().isoformat()
+
+    # Track last request
+    user_msgs = [m.get("content", "")[:100] for m in body.get("messages", []) if m.get("role") == "user"]
+    stats["last_passthrough_task"] = user_msgs[-1] if user_msgs else ""
+    stats["last_passthrough_output"] = ""
+
+    model = _extract_model(body)
 
     # Build kwargs for OpenAI client
     kwargs: dict[str, Any] = {
@@ -153,9 +269,20 @@ def _stream_passthrough(body: dict[str, Any]):
     }
 
     # Pass through optional parameters
-    for param in ["temperature", "top_p", "max_tokens", "max_completion_tokens",
-                   "frequency_penalty", "presence_penalty", "stop", "seed",
-                   "response_format", "logprobs", "top_logprobs", "n"]:
+    for param in [
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "max_completion_tokens",
+        "frequency_penalty",
+        "presence_penalty",
+        "stop",
+        "seed",
+        "response_format",
+        "logprobs",
+        "top_logprobs",
+        "n",
+    ]:
         if param in body and body[param] is not None:
             kwargs[param] = body[param]
 
@@ -227,6 +354,10 @@ def _stream_passthrough(body: dict[str, Any]):
 
             yield f"data: {json.dumps(chunk_data)}\n\n"
 
+        stats["total_input_tokens"] += chunk.usage.prompt_tokens if chunk.usage else 0
+        stats["total_output_tokens"] += chunk.usage.completion_tokens if chunk.usage else 0
+        stats["total_tokens"] += chunk.usage.total_tokens if chunk.usage else 0
+
         yield "data: [DONE]\n\n"
 
     except Exception as e:
@@ -236,11 +367,13 @@ def _stream_passthrough(body: dict[str, Any]):
             "object": "chat.completion.chunk",
             "created": created,
             "model": body.get("model", model),
-            "choices": [{
-                "index": 0,
-                "delta": {"content": f"\n\n[Error: {str(e)}]"},
-                "finish_reason": "stop",
-            }],
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": f"\n\n[Error: {str(e)}]"},
+                    "finish_reason": "stop",
+                }
+            ],
         }
         yield f"data: {json.dumps(error_data)}\n\n"
         yield "data: [DONE]\n\n"
@@ -257,9 +390,20 @@ def _non_stream_passthrough(body: dict[str, Any]) -> dict[str, Any]:
         "messages": body["messages"],
     }
 
-    for param in ["temperature", "top_p", "max_tokens", "max_completion_tokens",
-                   "frequency_penalty", "presence_penalty", "stop", "seed",
-                   "response_format", "logprobs", "top_logprobs", "n"]:
+    for param in [
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "max_completion_tokens",
+        "frequency_penalty",
+        "presence_penalty",
+        "stop",
+        "seed",
+        "response_format",
+        "logprobs",
+        "top_logprobs",
+        "n",
+    ]:
         if param in body and body[param] is not None:
             kwargs[param] = body[param]
 
@@ -308,6 +452,15 @@ def _non_stream_passthrough(body: dict[str, Any]) -> dict[str, Any]:
             "total_tokens": resp.usage.total_tokens if resp.usage else 0,
         },
     }
+
+    stats["total_requests"] += 1
+    stats["passthrough_requests"] += 1
+    if resp.usage:
+        stats["total_input_tokens"] += resp.usage.prompt_tokens
+        stats["total_output_tokens"] += resp.usage.completion_tokens
+        stats["total_tokens"] += resp.usage.total_tokens
+    stats["last_request"] = datetime.now().isoformat()
+
     return result
 
 
@@ -329,8 +482,7 @@ def _extract_task_and_context(messages: list[dict[str, Any]]) -> tuple[str, str]
         if isinstance(content, list):
             # Handle multi-part content (text + images)
             content = " ".join(
-                part.get("text", "") for part in content
-                if isinstance(part, dict) and part.get("type") == "text"
+                part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") == "text"
             )
 
         if role == "system":
@@ -351,21 +503,29 @@ def _extract_task_and_context(messages: list[dict[str, Any]]) -> tuple[str, str]
 
 
 def _rlm_completion(body: dict[str, Any]) -> dict[str, Any]:
+    print(f"@@@@@ RLM_COMPLETION START @@@@@", file=sys.stderr, flush=True)
     """Run RLM completion and return OpenAI-compatible response."""
     task, context = _extract_task_and_context(body["messages"])
 
     if not task:
-        user_messages = [
-            m.get("content", "") for m in body["messages"] if m.get("role") == "user"
-        ]
+        user_messages = [m.get("content", "") for m in body["messages"] if m.get("role") == "user"]
         task = user_messages[-1] if user_messages else "Analyze the data."
 
     last_stdout = ""
+    last_code = ""
+    last_output = ""
 
     def on_step(event: str, data: dict[str, Any]) -> None:
-        nonlocal last_stdout
+        nonlocal last_stdout, last_code, last_output
+        log(f"DEBUG on_step: event={event}, keys={list(data.keys()) if isinstance(data, dict) else 'N/A'}")
         if event == "executed" and data.get("stdout"):
             last_stdout = data["stdout"]
+        if event in ("executing", "executed") and data.get("code"):
+            if not last_code:
+                last_code = data["code"]
+                log(f"DEBUG code captured: {last_code[:100]}")
+        if event == "executed" and data.get("output"):
+            last_output = str(data["output"])
         if VERBOSE:
             if event == "thinking":
                 log(f"RLM iter {data.get('iteration', '?')}: thinking...")
@@ -376,7 +536,7 @@ def _rlm_completion(body: dict[str, Any]) -> dict[str, Any]:
                     log(f"RLM iter {data.get('iteration', '?')}: FINAL() - {str(data['output'])[:100]}")
 
     rlm_inst = RLM(
-        model=body.get("model", default_model).removesuffix("-rlm"),
+        model=_extract_model(body),
         api_key=openai_client.api_key if openai_client else None,
         base_url=str(openai_client.base_url) if openai_client and openai_client.base_url else None,
         temperature=body.get("temperature"),
@@ -394,22 +554,36 @@ def _rlm_completion(body: dict[str, Any]) -> dict[str, Any]:
     elif not response_content.strip() and last_stdout.strip():
         response_content = last_stdout.strip()
 
-    return {
+    result_dict = {
         "id": f"chatcmpl-{uuid.uuid4().hex[:8]}",
         "object": "chat.completion",
         "created": int(time.time()),
         "model": body.get("model", default_model),
-        "choices": [{
-            "index": 0,
-            "message": {"role": "assistant", "content": response_content},
-            "finish_reason": "stop",
-        }],
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": response_content},
+                "finish_reason": "stop",
+            }
+        ],
         "usage": {
             "prompt_tokens": result.input_tokens,
             "completion_tokens": result.output_tokens,
             "total_tokens": result.total_tokens,
         },
     }
+
+    stats["total_requests"] += 1
+    stats["rlm_requests"] += 1
+    stats["total_input_tokens"] += result.input_tokens
+    stats["total_output_tokens"] += result.output_tokens
+    stats["total_tokens"] += result.total_tokens
+    stats["last_request"] = datetime.now().isoformat()
+    stats["last_rlm_task"] = task[:200]
+    stats["last_rlm_code"] = last_code[:1000] if last_code else ""
+    stats["last_rlm_output"] = response_content[:500]
+
+    return result_dict
 
 
 def _stream_rlm(body: dict[str, Any]):
@@ -425,9 +599,13 @@ def _stream_rlm(body: dict[str, Any]):
 
     # Stream content in chunks for a natural feel
     chunk_size = 50
+    collected_output = ""
     for i in range(0, len(content), chunk_size):
-        chunk = content[i:i + chunk_size]
+        chunk = content[i : i + chunk_size]
+        collected_output += chunk
         yield f"data: {json.dumps({'id': response_id, 'object': 'chat.completion.chunk', 'created': created, 'model': model, 'choices': [{'index': 0, 'delta': {'content': chunk}, 'finish_reason': None}]})}\n\n"
+
+    stats["last_passthrough_output"] = collected_output[:500]
 
     # Final chunk with finish_reason and usage
     yield f"data: {json.dumps({'id': response_id, 'object': 'chat.completion.chunk', 'created': created, 'model': model, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}], 'usage': result['usage']})}\n\n"
@@ -443,24 +621,40 @@ def _should_use_rlm(body: dict[str, Any]) -> bool:
 
     RLM mode activates when:
     1. Model name ends with "-rlm" (explicit opt-in)
-    2. Messages contain large context data (>50K chars)
-    3. No tools are present (RLM can't call external tools)
+    2. Model name starts with "minrlm."
+    3. Messages contain large context data (>50K chars)
+    4. No tools are present (RLM can't call external tools)
     """
     model = body.get("model", "")
-    if model.endswith("-rlm"):
-        return True
+    log(f"DEBUG _should_use_rlm: model={model}")
 
     # If tools are present, always pass through (opencode's agentic loop)
-    if body.get("tools"):
+    tools = body.get("tools")
+    if tools and (isinstance(tools, list) and len(tools) > 0):
+        log(f"DEBUG: has {len(tools)} tools -> False")
         return False
 
-    # Check for large context in messages
+    if model.endswith("-rlm"):
+        log("DEBUG: ends with -rlm -> True")
+        return True
+    if model.startswith("minrlm."):
+        log("DEBUG: starts with minrlm. -> True")
+        return True
+
     for msg in body.get("messages", []):
         content = msg.get("content", "")
         if isinstance(content, str) and len(content) > LARGE_CONTEXT_THRESHOLD:
             return True
 
     return False
+
+
+def _extract_model(body: dict[str, Any]) -> str:
+    """Extract actual model name from request."""
+    model = body.get("model", default_model)
+    model = model.removeprefix("minrlm.")
+    model = model.removesuffix("-rlm")
+    return model if model else default_model
 
 
 @app.post("/v1/chat/completions")
@@ -475,8 +669,8 @@ async def chat_completions(request: Request):
     body = await request.json()
     is_stream = body.get("stream", False)
     use_rlm = _should_use_rlm(body)
-
-    log(f"Request | stream={is_stream} | rlm={use_rlm} | model={body.get('model', '?')} | tools={len(body.get('tools', []))}")
+    actual_model = _extract_model(body)
+    body["model"] = actual_model
 
     if use_rlm:
         if is_stream:
