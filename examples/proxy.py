@@ -1717,15 +1717,28 @@ def _should_use_rlm(body: dict[str, Any]) -> bool:
 
     if last_user_msg:
         # FIRST: Check negative keywords (creative tasks should NOT trigger RLM)
+        import re
+
+        def match_word(keyword: str, text: str) -> bool:
+            """Match keyword as whole word, case insensitive."""
+            pattern = r"\b" + re.escape(keyword) + r"\b"
+            return bool(re.search(pattern, text, re.IGNORECASE))
+
         for keyword in negative_keywords:
-            if keyword in last_user_msg:
+            if match_word(keyword, last_user_msg):
                 log(f"DEBUG: negative keyword detected ({keyword}) -> False")
                 return False
 
         # SECOND: Always trigger for complex/technical keywords
         for keyword in complex_keywords:
-            if keyword in last_user_msg:
+            if match_word(keyword, last_user_msg):
                 log(f"DEBUG: auto-detected complex task (keyword: {keyword}) -> True")
+                return True
+
+        # THIRD: Only trigger for context-based triggers with specific technical context
+        for trigger in context_triggers:
+            if trigger in last_user_msg:
+                log(f"DEBUG: context-based trigger (trigger: {trigger}) -> True")
                 return True
 
         # THIRD: Only trigger for context-based triggers with specific technical context
