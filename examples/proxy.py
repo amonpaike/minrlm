@@ -544,15 +544,61 @@ def _rlm_completion(body: dict[str, Any]) -> dict[str, Any]:
         on_step=on_step,
     )
 
-    log(f"RLM mode | task={task[:80]}... | context={len(context)} chars")
-    result = rlm_inst.completion(task=task, context=context)
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from functools import partial
 
-    response_content = result.response
-    placeholder_patterns = ["answer", "result", "output", "done", "complete"]
-    if response_content.lower().strip() in placeholder_patterns and last_stdout.strip():
-        response_content = last_stdout.strip()
-    elif not response_content.strip() and last_stdout.strip():
-        response_content = last_stdout.strip()
+    # Default timeout: 60 seconds
+    rlm_timeout = int(os.getenv("RLM_TIMEOUT_SECONDS", "60"))
+    log(f"RLM mode | task={task[:80]}... | context={len(context)} chars | timeout={rlm_timeout}s")
+
+    def run_rlm():
+        return rlm_inst.completion(task=task, context=context)
+
+    # Run RLM in thread with timeout
+    loop = asyncio.new_event_loop()
+    executor = ThreadPoolExecutor(max_workers=1)
+
+    try:
+        future = executor.submit(run_rlm)
+        result = future.result(timeout=rlm_timeout)
+        response_content = result.response
+        log(f"RLM completed successfully")
+    except TimeoutError:
+        response_content = f"[Timeout: RLM computation exceeded {rlm_timeout} seconds]"
+        log(f"RLM timeout after {rlm_timeout}s")
+    except Exception as e:
+        response_content = f"[Error: {str(e)}]"
+        log(f"RLM error: {e}")
+    finally:
+        executor.shutdown(wait=False)
+        loop.close()
+
+    # Handle placeholder replacement only for successful results
+    if not response_content.startswith("[Timeout") and not response_content.startswith("[Error"):
+        placeholder_patterns = ["answer", "result", "output", "done", "complete"]
+        if response_content.lower().strip() in placeholder_patterns and last_stdout.strip():
+            response_content = last_stdout.strip()
+        elif not response_content.strip() and last_stdout.strip():
+            response_content = last_stdout.strip()
+
+    # Build result dict - handle missing result on timeout
+    if response_content.startswith("[Timeout") or response_content.startswith("[Error"):
+        result_dict = {
+            "id": f"chatcmpl-{uuid.uuid4().hex[:8]}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": body.get("model", default_model),
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": response_content},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        }
+        return result_dict
 
     result_dict = {
         "id": f"chatcmpl-{uuid.uuid4().hex[:8]}",
