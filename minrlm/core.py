@@ -114,19 +114,35 @@ class PythonREPL:
         self._namespace = ProtectedNamespace(
             {
                 "__builtins__": __builtins__,
-                "__name__": "__main__",  # So `if __name__ == "__main__":` works
+                "__name__": "__main__",
                 "sub_llm": self._make_sub_llm(sub_llm_callback),
                 "sub_llm_batch": self._make_sub_llm_batch(sub_llm_batch_callback),
                 "FINAL": self._set_output,
                 "FINAL_var": self._set_output_var,
                 "peek": self._peek,
                 "search": self._search,
+                # Auto-configure matplotlib for non-interactive use
+                "_matplotlib_configured": False,
             }
         )
 
+    def _configure_matplotlib(self) -> None:
+        """Configure matplotlib to use non-interactive backend."""
+        if self._namespace.get("_matplotlib_configured"):
+            return
+        try:
+            import matplotlib
+
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+
+            plt.switch_backend("Agg")
+            self._namespace["_matplotlib_configured"] = True
+        except Exception:
+            pass
+
     def _make_sub_llm(self, callback: Callable[[str, str], str] | None) -> Callable[[str, str], str]:
         def sub_llm(task: str, context: str = "") -> str:
-            """Call a sub-LLM with a task and optional context data."""
             if callback is None:
                 raise RuntimeError("sub_llm() not available")
             return str(callback(task, context))
@@ -137,7 +153,6 @@ class PythonREPL:
         self, callback: Callable[[list[tuple[str, str]]], list[str]] | None
     ) -> Callable[[list[tuple[str, str]]], list[str]]:
         def sub_llm_batch(tasks: list[tuple[str, str]]) -> list[str]:
-            """Run multiple sub-LLM calls in parallel. tasks = [(task, context), ...]"""
             if callback is None:
                 raise RuntimeError("sub_llm_batch() not available")
             return list(callback(tasks))
@@ -290,6 +305,7 @@ class PythonREPL:
     def execute(self, code: str) -> dict[str, Any]:
         """Execute code, return {stdout, output, error, state}."""
         self._output = None
+        self._configure_matplotlib()
         stdout_capture = StringIO()
         old_stdout, sys.stdout = sys.stdout, stdout_capture
 
